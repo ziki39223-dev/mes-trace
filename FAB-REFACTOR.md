@@ -44,6 +44,11 @@
 `cd backend && npx vitest run` → 15 passed（原有 5 + `src/tests/mes.test.ts` 10 个集成测试，使用临时 SQLite 库 `prisma db push`）。
 前端 `cd frontend && npm run build` 通过。
 
+## 文档
+
+- 架构设计（总体架构、ER 图、工艺路线、批次状态机、报工时序、WIP 计算）：[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
+- 操作与异常处置 SOP（建批投产、报工、停线/放行、报废、追溯与 WIP 巡检）：[docs/SOP.md](./docs/SOP.md)
+
 ## 命中 JD
 
 「工单、工序、报工、追溯、Lot 流转异常、派工卡滞、WIP / Cycle Time 分析」。
