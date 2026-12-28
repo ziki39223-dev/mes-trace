@@ -1,5 +1,5 @@
 import express from 'express';
-import { prisma } from '../server';
+import { prisma } from '../lib/prisma';
 import { authenticateToken } from '../middleware/auth';
 import { createTaskSchema, updateTaskSchema } from '../schemas';
 import { TaskStatus, TaskPriority } from '@prisma/client';
@@ -165,5 +165,4 @@ router.delete('/:id', async (req, res) => {
   }
 });
 
-module.exports = router;
 export default router;

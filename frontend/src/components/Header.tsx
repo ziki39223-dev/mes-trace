@@ -1,13 +1,15 @@
 import React from 'react';
-import { LogOut, ListTodo, User, Sun, Moon } from 'lucide-react';
+import { LogOut, ListTodo, User, Sun, Moon, Factory, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 
 interface HeaderProps {
   onLogout: () => void;
+  onOpenMES?: () => void;
+  onBack?: () => void;
 }
 
-const Header: React.FC<HeaderProps> = ({ onLogout }) => {
+const Header: React.FC<HeaderProps> = ({ onLogout, onOpenMES, onBack }) => {
   const { user } = useAuth();
   const { theme, toggleTheme } = useTheme();
 
@@ -16,11 +18,32 @@ const Header: React.FC<HeaderProps> = ({ onLogout }) => {
       <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
         <div className="flex items-center gap-3">
           <div className="bg-indigo-600 p-2 rounded-lg">
-            <ListTodo className="h-6 w-6 text-white" />
+            {onBack ? <Factory className="h-6 w-6 text-white" /> : <ListTodo className="h-6 w-6 text-white" />}
           </div>
-          <h1 className="text-xl font-bold text-gray-800 dark:text-white">TaskManager</h1>
+          <h1 className="text-xl font-bold text-gray-800 dark:text-white">
+            {onBack ? 'MES 批次追溯' : 'TaskManager'}
+          </h1>
         </div>
         <div className="flex items-center gap-4">
+          {onOpenMES && (
+            <button
+              onClick={onOpenMES}
+              className="flex items-center gap-2 px-3 py-2 text-gray-600 hover:text-indigo-600 hover:bg-gray-100 rounded-lg transition-colors dark:text-gray-300 dark:hover:text-indigo-400 dark:hover:bg-gray-700"
+              title="打开 MES 批次追溯看板"
+            >
+              <Factory className="h-5 w-5" />
+              <span>MES 追溯</span>
+            </button>
+          )}
+          {onBack && (
+            <button
+              onClick={onBack}
+              className="flex items-center gap-2 px-3 py-2 text-gray-600 hover:text-indigo-600 hover:bg-gray-100 rounded-lg transition-colors dark:text-gray-300 dark:hover:text-indigo-400 dark:hover:bg-gray-700"
+            >
+              <ArrowLeft className="h-5 w-5" />
+              <span>返回任务</span>
+            </button>
+          )}
           <button
             onClick={toggleTheme}
             className="flex items-center justify-center w-10 h-10 text-gray-600 hover:text-indigo-600 hover:bg-gray-100 rounded-lg transition-colors dark:text-gray-300 dark:hover:text-indigo-400 dark:hover:bg-gray-700"

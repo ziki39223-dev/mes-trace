@@ -15,3 +15,18 @@ body {
 .dark body {
   background-color: #111827;
 }
+
+.input {
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid #d1d5db;
+  background: #fff;
+  color: #111827;
+  font-size: 0.875rem;
+}
+
+.dark .input {
+  background: #1f2937;
+  border-color: #374151;
+  color: #f3f4f6;
+}
