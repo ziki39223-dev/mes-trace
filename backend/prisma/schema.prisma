@@ -4,7 +4,7 @@ generator client {
 
 datasource db {
   provider = "sqlite"
-  url      = "file:./devinsight.db"
+  url      = env("DATABASE_URL")
 }
 
 model User {
@@ -16,6 +16,7 @@ model User {
   updatedAt     DateTime @updatedAt
   tasks         Task[]
   tags          Tag[]
+  lots          Lot[]
 }
 
 model Task {
@@ -54,4 +55,68 @@ enum TaskPriority {
   LOW
   MEDIUM
   HIGH
+}
+
+// ── 轻量 MES：Lot 批次 / 工序 Flow / 报工 / Recipe 参数 / 追溯（mes-trace 分支新增） ──
+
+model ProcessStep {
+  id              Int      @id @default(autoincrement())
+  code            String   @unique
+  name            String
+  sequence        Int      @unique
+  description     String?
+  standardTimeMin Int      @default(30)
+  createdAt       DateTime @default(now())
+}
+
+model Lot {
+  id           Int         @id @default(autoincrement())
+  lotNo        String      @unique
+  productCode  String
+  productName  String
+  waferCount   Int         @default(25)
+  currentStage String?
+  status       LotStatus   @default(ACTIVE)
+  priority     Int         @default(3)
+  holdReason   String?
+  releasedBy   String?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  userId       Int
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  records      LotRecord[]
+  recipeParams RecipeParam[]
+}
+
+model LotRecord {
+  id            Int      @id @default(autoincrement())
+  lotId         Int
+  lot           Lot      @relation(fields: [lotId], references: [id], onDelete: Cascade)
+  stepCode      String
+  stepName      String
+  action        String   @default("REPORT") // CREATE / REPORT / HOLD / RELEASE / SCRAP
+  operator      String?
+  equipmentCode String?
+  quantity      Int      @default(0)
+  goodQty       Int      @default(0)
+  comment       String?
+  createdAt     DateTime @default(now())
+}
+
+model RecipeParam {
+  id         Int      @id @default(autoincrement())
+  lotId      Int
+  lot        Lot      @relation(fields: [lotId], references: [id], onDelete: Cascade)
+  stepCode   String
+  recipeId   String
+  paramName  String
+  paramValue String
+  createdAt  DateTime @default(now())
+}
+
+enum LotStatus {
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+  SCRAPPED
 }

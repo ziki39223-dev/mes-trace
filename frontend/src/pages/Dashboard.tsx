@@ -10,7 +10,11 @@ import { useAuth } from '../context/AuthContext';
 import { tasksAPI, tagsAPI } from '../api';
 import type { Task, Tag, TaskStatus } from '../types';
 
-const Dashboard: React.FC = () => {
+interface DashboardProps {
+  onOpenMES?: () => void;
+}
+
+const Dashboard: React.FC<DashboardProps> = ({ onOpenMES }) => {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [filterStatus, setFilterStatus] = useState<TaskStatus | 'ALL'>('ALL');
@@ -125,7 +129,7 @@ const Dashboard: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-gray-100 dark:bg-gray-900">
-      <Header onLogout={logout} />
+      <Header onLogout={logout} onOpenMES={onOpenMES} />
 
       <main className="max-w-6xl mx-auto px-4 py-6">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">

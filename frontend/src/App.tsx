@@ -5,10 +5,12 @@ import { ThemeProvider } from './context/ThemeContext';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Dashboard from './pages/Dashboard';
+import MesBoard from './pages/MesBoard';
 import ErrorBoundary from './components/ErrorBoundary';
 
 const AppContent: React.FC = () => {
   const [showRegister, setShowRegister] = useState(false);
+  const [page, setPage] = useState<'tasks' | 'mes'>('tasks');
   const { isAuthenticated } = useAuth();
 
   if (!isAuthenticated) {
@@ -19,7 +21,11 @@ const AppContent: React.FC = () => {
     );
   }
 
-  return <Dashboard />;
+  return page === 'mes' ? (
+    <MesBoard onBack={() => setPage('tasks')} />
+  ) : (
+    <Dashboard onOpenMES={() => setPage('mes')} />
+  );
 };
 
 const App: React.FC = () => {

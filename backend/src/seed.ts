@@ -1,5 +1,6 @@
-import { prisma } from './server';
+import { prisma } from './lib/prisma';
 import bcrypt from 'bcryptjs';
+import { ensureProcessFlow } from './services/mesService';
 
 const seedData = async () => {
   const existingUser = await prisma.user.findUnique({ where: { email: 'test@example.com' } });
@@ -92,8 +93,117 @@ const seedData = async () => {
     console.log('测试数据已存在，跳过种子数据添加');
   }
 
+  await seedMesData();
   await prisma.$disconnect();
 };
+
+async function seedMesData() {
+  const steps = await ensureProcessFlow(prisma);
+  const owner = await prisma.user.findUnique({ where: { email: 'test@example.com' } });
+  if (!owner) return;
+  const lotCount = await prisma.lot.count({ where: { userId: owner.id } });
+  if (lotCount > 0) {
+    console.log('MES 示例批次已存在，跳过');
+    return;
+  }
+  const [lith, etch, film] = steps;
+  await prisma.lot.create({
+    data: {
+      lotNo: 'LOT-20261228-001',
+      productCode: 'CIS-5MP',
+      productName: '图像传感器 500 万像素',
+      waferCount: 25,
+      currentStage: film?.code || lith.code,
+      priority: 1,
+      userId: owner.id,
+      records: {
+        create: [
+          {
+            stepCode: lith.code,
+            stepName: lith.name,
+            action: 'CREATE',
+            operator: 'MES',
+            quantity: 25,
+            goodQty: 0,
+            comment: '批次创建，投产至首道工序 光刻',
+          },
+          {
+            stepCode: lith.code,
+            stepName: lith.name,
+            action: 'REPORT',
+            operator: '作业员-A',
+            equipmentCode: 'LITH-01',
+            quantity: 25,
+            goodQty: 25,
+            comment: '光刻完成',
+          },
+          {
+            stepCode: etch.code,
+            stepName: etch.name,
+            action: 'REPORT',
+            operator: '作业员-B',
+            equipmentCode: 'ETCH-01',
+            quantity: 25,
+            goodQty: 24,
+            comment: '刻蚀完成，1 片不良',
+          },
+        ],
+      },
+      recipeParams: {
+        create: [
+          { stepCode: lith.code, recipeId: 'RCP-LITH-STD', paramName: 'exposureEnergy', paramValue: '28mJ/cm2' },
+          { stepCode: etch.code, recipeId: 'RCP-ETCH-STD', paramName: 'etchTime', paramValue: '120s' },
+        ],
+      },
+    },
+  });
+  await prisma.lot.create({
+    data: {
+      lotNo: 'LOT-20261228-002',
+      productCode: 'CIS-8MP',
+      productName: '图像传感器 800 万像素',
+      waferCount: 25,
+      currentStage: etch.code,
+      priority: 2,
+      status: 'ON_HOLD',
+      holdReason: '刻蚀 CD 量测超上限，待工艺工程师确认',
+      userId: owner.id,
+      records: {
+        create: [
+          {
+            stepCode: lith.code,
+            stepName: lith.name,
+            action: 'CREATE',
+            operator: 'MES',
+            quantity: 25,
+            goodQty: 0,
+            comment: '批次创建，投产至首道工序 光刻',
+          },
+          {
+            stepCode: lith.code,
+            stepName: lith.name,
+            action: 'REPORT',
+            operator: '作业员-A',
+            equipmentCode: 'LITH-01',
+            quantity: 25,
+            goodQty: 25,
+            comment: '光刻完成',
+          },
+          {
+            stepCode: etch.code,
+            stepName: etch.name,
+            action: 'HOLD',
+            operator: '工艺工程师-C',
+            quantity: 0,
+            goodQty: 0,
+            comment: '刻蚀 CD 量测超上限，待工艺工程师确认',
+          },
+        ],
+      },
+    },
+  });
+  console.log('MES 工序主数据与示例批次已添加！');
+}
 
 seedData().catch((error) => {
   console.error('添加测试数据失败:', error);

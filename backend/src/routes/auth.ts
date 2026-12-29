@@ -1,7 +1,7 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { prisma } from '../server';
+import { prisma } from '../lib/prisma';
 import { registerSchema, loginSchema } from '../schemas';
 
 const router = express.Router();
@@ -87,5 +87,4 @@ router.post('/login', async (req, res) => {
   }
 });
 
-module.exports = router;
 export default router;
