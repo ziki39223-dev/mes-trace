@@ -2,6 +2,7 @@ export interface User {
   id: number;
   email: string;
   name: string;
+  role?: 'ADMIN' | 'ENGINEER' | 'OPERATOR' | string;
   createdAt: string;
 }
 
@@ -143,6 +144,10 @@ export interface MesTrace {
     releasedBy: string | null;
     recordCount: number;
     recipeParamCount: number;
+    reportedQty: number;
+    reportedGoodQty: number;
+    scrapQty: number;
+    yieldPercent: number | null;
     cycleTimeHours: number;
     createdAt: string;
     updatedAt: string;

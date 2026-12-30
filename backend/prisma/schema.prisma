@@ -12,6 +12,7 @@ model User {
   email         String   @unique
   password      String
   name          String
+  role          String   @default("OPERATOR") // ADMIN / ENGINEER / OPERATOR
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   tasks         Task[]

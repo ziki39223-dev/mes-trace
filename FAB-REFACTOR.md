@@ -18,11 +18,15 @@
 - [x] **异常停线/放行**：`hold`（ACTIVE→ON_HOLD，停线期间禁止报工）/ `release`（ON_HOLD→ACTIVE，记录 releasedBy）/ `scrap`（→SCRAPPED），全部写事件记录
 - [x] **全链路追溯报表**：`GET /lots/:id/trace` 返回批次摘要、五道工序状态（DONE/CURRENT/PENDING）、每工序报工与 Recipe 参数、完整事件时间线、停线次数、Cycle Time
 - [x] **前端页面**：登录后 Header「MES 追溯」进入 `MesBoard`（WIP 看板、新建批次、报工/停线/放行/报废、全链路追溯报表）
+- [x] **RBAC 角色权限（M6）**：`User.role`（ADMIN/ENGINEER/OPERATOR，默认 OPERATOR）+ `requireRole` 中间件；停线/放行/报废限 ENGINEER/ADMIN（403）；JWT 与登录/注册响应携带 role；seed 新增 engineer/operator 演示账号；前端按角色隐藏操作并显示角色标识
+- [x] **良率分析（M6）**：`GET /api/mes/yield?productCode=&from=&to=` 按工序/产品聚合良率、报废数、Top 损失工序；追溯摘要新增 `reportedQty/reportedGoodQty/scrapQty/yieldPercent`
+- [x] **追溯 CSV 导出（M6）**：`GET /api/mes/lots/:id/trace?format=csv` 返回 `text/csv` 附件（RECORD 时间线 + RECIPE_PARAM 参数行，UTF-8 BOM）
+- [x] **测试基线修复（M6）**：`vitest.config.ts` 设置 `hookTimeout=60000`，修复 `prisma db push` 初始化超时导致 `mes.test.ts` 被跳过的问题
 
 ## 数据模型（Prisma）
 
-`ProcessStep` / `Lot` / `LotRecord` / `RecipeParam` + `LotStatus(ACTIVE, ON_HOLD, COMPLETED, SCRAPPED)`
-迁移：`prisma/migrations/20261228100000_add_mes/migration.sql`
+`ProcessStep` / `Lot` / `LotRecord` / `RecipeParam` + `LotStatus(ACTIVE, ON_HOLD, COMPLETED, SCRAPPED)`；`User.role`（默认 `OPERATOR`）
+迁移：`prisma/migrations/20261228100000_add_mes/migration.sql`、`prisma/migrations/20261230000000_add_user_role/migration.sql`
 `datasource url` 改为 `env("DATABASE_URL")`；本地 `backend/.env` 配置 `DATABASE_URL="file:./devinsight.db"`（`.env.example` 已同步）。
 
 ## 新增 API（均需 JWT，挂在 `/api/mes`）
@@ -34,15 +38,17 @@
 | POST | `/lots` | 新建批次（自动投首道工序） |
 | GET | `/lots/:id` | 批次详情（含记录、Recipe 参数、当前工序） |
 | POST | `/lots/:id/report` | 报工并流转下一工序（`stepCode` 必须等于当前工序） |
-| POST | `/lots/:id/hold` / `release` / `scrap` | 停线 / 放行 / 报废 |
-| GET | `/lots/:id/trace` | 全链路追溯报表 |
+| POST | `/lots/:id/hold` / `release` / `scrap` | 停线 / 放行 / 报废（需 ENGINEER/ADMIN，OPERATOR 403） |
+| GET | `/lots/:id/trace` | 全链路追溯报表（`?format=csv` 导出 CSV） |
 | GET | `/lots/:id/recipe-params` | 批次 Recipe 参数记录 |
+| GET | `/yield?productCode=&from=&to=` | 良率分析（summary / topLossStep / byStep / byProduct） |
 | GET | `/wip` | WIP 看板 + Cycle Time + 卡滞分析 |
 
 ## 测试
 
-`cd backend && npx vitest run` → 15 passed（原有 5 + `src/tests/mes.test.ts` 10 个集成测试，使用临时 SQLite 库 `prisma db push`）。
+`cd backend && npx vitest run` → 17 passed（原有 5 + `src/tests/mes.test.ts` 12 个集成测试，使用临时 SQLite 库 `prisma db push`；`vitest.config.ts` 设置 `hookTimeout=60000`）。
 前端 `cd frontend && npm run build` 通过。
+> 变更 schema 后需执行 `npx prisma generate` 重新生成客户端。
 
 ## 文档
 

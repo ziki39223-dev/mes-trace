@@ -3,15 +3,16 @@ import bcrypt from 'bcryptjs';
 import { ensureProcessFlow } from './services/mesService';
 
 const seedData = async () => {
+  const hashedPassword = await bcrypt.hash('password123', 10);
   const existingUser = await prisma.user.findUnique({ where: { email: 'test@example.com' } });
   
   if (!existingUser) {
-    const hashedPassword = await bcrypt.hash('password123', 10);
     const user = await prisma.user.create({
       data: {
         email: 'test@example.com',
         password: hashedPassword,
         name: 'Test User',
+        role: 'ADMIN',
       },
     });
 
@@ -88,10 +89,26 @@ const seedData = async () => {
     }
 
     console.log('测试数据已成功添加！');
-    console.log('用户: test@example.com / password123');
+    console.log('用户: test@example.com / password123（ADMIN）');
   } else {
+    await prisma.user.update({ where: { id: existingUser.id }, data: { role: 'ADMIN' } });
     console.log('测试数据已存在，跳过种子数据添加');
   }
+
+  // RBAC 演示账号：管理员 / 工艺工程师 / 产线作业员（同一密码 password123）
+  const demoUsers = [
+    { email: 'engineer@example.com', name: '工艺工程师', role: 'ENGINEER' },
+    { email: 'operator@example.com', name: '产线作业员', role: 'OPERATOR' },
+  ];
+  for (const demo of demoUsers) {
+    const exists = await prisma.user.findUnique({ where: { email: demo.email } });
+    if (!exists) {
+      await prisma.user.create({ data: { ...demo, password: hashedPassword } });
+    } else if (exists.role !== demo.role) {
+      await prisma.user.update({ where: { id: exists.id }, data: { role: demo.role } });
+    }
+  }
+  console.log('角色演示账号：engineer@example.com（ENGINEER）/ operator@example.com（OPERATOR）');
 
   await seedMesData();
   await prisma.$disconnect();

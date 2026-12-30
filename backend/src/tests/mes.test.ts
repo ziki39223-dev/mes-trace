@@ -14,7 +14,8 @@ process.env.WIP_STUCK_HOURS = '24';
 
 let app: any;
 let prisma: any;
-let token = '';
+let token = ''; // ENGINEER 角色令牌（原有 MES 动作沿用）
+let operatorToken = '';
 let userId = 0;
 
 function withAuth(req: request.Test) {
@@ -50,8 +51,20 @@ beforeAll(async () => {
     name: 'MES Tester',
   });
   expect(reg.status).toBe(201);
-  token = reg.body.token;
+  // 注册默认角色为 OPERATOR
+  expect(reg.body.user.role).toBe('OPERATOR');
+  operatorToken = reg.body.token;
   userId = reg.body.user.id;
+
+  // 提升为 ENGINEER 并重新登录，获取带角色的新令牌
+  await prisma.user.update({ where: { id: userId }, data: { role: 'ENGINEER' } });
+  const login = await request(app).post('/api/auth/login').send({
+    email: 'mes-tester@example.com',
+    password: 'password123',
+  });
+  expect(login.status).toBe(200);
+  expect(login.body.user.role).toBe('ENGINEER');
+  token = login.body.token;
 });
 
 afterAll(async () => {
@@ -164,6 +177,21 @@ describe('Report & full traceability', () => {
     expect(trace.summary.cycleTimeHours).toBeGreaterThanOrEqual(0);
     expect(trace.records.some((r: any) => r.action === 'CREATE')).toBe(true);
     expect(trace.records.filter((r: any) => r.action === 'REPORT').length).toBe(5);
+    // 良率摘要：(25 + 24*4) / (25*5) = 121/125 = 96.8%
+    expect(trace.summary.reportedQty).toBe(125);
+    expect(trace.summary.reportedGoodQty).toBe(121);
+    expect(trace.summary.scrapQty).toBe(4);
+    expect(trace.summary.yieldPercent).toBeCloseTo(96.8, 1);
+
+    // 追溯 CSV 导出
+    res = await withAuth(request(app).get(`/api/mes/lots/${id}/trace?format=csv`));
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toContain('text/csv');
+    expect(res.headers['content-disposition']).toContain('trace-LOT-T2.csv');
+    expect(res.text).toContain('RECORD');
+    expect(res.text).toContain('RECIPE_PARAM');
+    expect(res.text).toContain('LITH');
+    expect(res.text).toContain('exposureEnergy');
 
     // Recipe 参数独立查询
     res = await withAuth(request(app).get(`/api/mes/lots/${id}/recipe-params`));
@@ -228,6 +256,106 @@ describe('Hold / Release / Scrap', () => {
     const actions = res.body.records.map((r: any) => r.action);
     expect(actions).toEqual(expect.arrayContaining(['HOLD', 'RELEASE', 'SCRAP']));
     expect(res.body.summary.holdCount).toBe(1);
+  });
+});
+
+describe('RBAC role permissions', () => {
+  it('allows OPERATOR to create/report but blocks hold/release/scrap with 403', async () => {
+    const created = await request(app)
+      .post('/api/mes/lots')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        lotNo: 'LOT-RBAC',
+        productCode: 'CIS-5MP',
+        productName: '权限测试批次',
+        waferCount: 25,
+      });
+    expect(created.status).toBe(201);
+    const id = created.body.id;
+
+    let res = await request(app)
+      .post(`/api/mes/lots/${id}/hold`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ reason: '越权停线' });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toContain('权限不足');
+
+    res = await request(app)
+      .post(`/api/mes/lots/${id}/report`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ quantity: 25, goodQty: 25 });
+    expect(res.status).toBe(200);
+
+    res = await withAuth(request(app).post(`/api/mes/lots/${id}/hold`)).send({
+      reason: '工程师停线',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('ON_HOLD');
+
+    // 放行与报废同样要求 ENGINEER / ADMIN
+    res = await request(app)
+      .post(`/api/mes/lots/${id}/release`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({});
+    expect(res.status).toBe(403);
+    res = await withAuth(request(app).post(`/api/mes/lots/${id}/release`)).send({});
+    expect(res.status).toBe(200);
+    res = await request(app)
+      .post(`/api/mes/lots/${id}/scrap`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ reason: '越权报废' });
+    expect(res.status).toBe(403);
+  });
+});
+
+describe('Yield analytics', () => {
+  it('computes per-step yield, top loss step and product breakdown', async () => {
+    const created = await request(app)
+      .post('/api/mes/lots')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        lotNo: 'LOT-YLD',
+        productCode: 'YLD-TEST',
+        productName: '良率测试产品',
+        waferCount: 25,
+      });
+    expect(created.status).toBe(201);
+    const id = created.body.id;
+
+    // 光刻 25 投 24 良，刻蚀 24 投 24 良
+    let res = await withAuth(request(app).post(`/api/mes/lots/${id}/report`)).send({
+      quantity: 25,
+      goodQty: 24,
+    });
+    expect(res.status).toBe(200);
+    res = await withAuth(request(app).post(`/api/mes/lots/${id}/report`)).send({
+      quantity: 24,
+      goodQty: 24,
+    });
+    expect(res.status).toBe(200);
+
+    res = await withAuth(request(app).get('/api/mes/yield?productCode=YLD-TEST'));
+    expect(res.status).toBe(200);
+    const body = res.body;
+    expect(body.summary.lotCount).toBe(1);
+    expect(body.summary.inputQty).toBe(49);
+    expect(body.summary.goodQty).toBe(48);
+    expect(body.summary.scrapQty).toBe(1);
+    expect(body.summary.yieldPercent).toBeCloseTo(97.96, 1);
+
+    const lith = body.byStep.find((s: any) => s.stepCode === 'LITH');
+    expect(lith.inputQty).toBe(25);
+    expect(lith.goodQty).toBe(24);
+    expect(lith.yieldPercent).toBe(96);
+    const etch = body.byStep.find((s: any) => s.stepCode === 'ETCH');
+    expect(etch.yieldPercent).toBe(100);
+    expect(body.topLossStep.stepCode).toBe('LITH');
+    expect(body.topLossStep.yieldPercent).toBe(96);
+    expect(body.byProduct[0].productCode).toBe('YLD-TEST');
+    expect(body.byProduct[0].yieldPercent).toBeCloseTo(97.96, 1);
+
+    const bad = await withAuth(request(app).get('/api/mes/yield?from=not-a-date'));
+    expect(bad.status).toBe(400);
   });
 });
 

@@ -17,8 +17,12 @@ cd e:\project\fab-suite\devinsight\frontend
 npm run dev                      # http://localhost:5173（/api 代理到 :5000）
 ```
 
-- 示例账号（执行 seed 后）：`test@example.com / password123`
+- 示例账号（执行 seed 后，密码均为 `password123`）：
+  - `test@example.com`（ADMIN 管理员）
+  - `engineer@example.com`（ENGINEER 工艺工程师）
+  - `operator@example.com`（OPERATOR 产线作业员，可建批/报工，不可停线/放行/报废）
 - 数据库地址由 `backend/.env` 的 `DATABASE_URL` 控制（默认 `file:./devinsight.db`）
+- 角色迁移：`prisma/migrations/20261230000000_add_user_role/migration.sql`（`User.role` 默认 `OPERATOR`）；已有老库执行 `npx prisma migrate deploy` 或 `npx prisma db push`
 - 卡滞阈值：环境变量 `WIP_STUCK_HOURS`，默认 `24` 小时
 
 ---
@@ -99,6 +103,7 @@ flowchart TD
 
 1. 对 `ACTIVE` 批次点击 **停线**，输入停线原因（如「CD 量测超上限」）。
 2. **预期**：批次 `status=ON_HOLD`、`holdReason` 写入原因，写 `HOLD` 记录；WIP 看板批次卡片显示 `ON_HOLD`；停线期间报工一律返回 409。
+3. **权限要求**：停线/放行/报废需 `ENGINEER` 或 `ADMIN` 角色；`OPERATOR` 调用返回 `403 权限不足：需要角色 ENGINEER / ADMIN，当前角色 OPERATOR`（页面会按角色隐藏按钮）。
 
 ### 放行（Release）
 
@@ -130,9 +135,12 @@ flowchart TD
 2. 接口查询：
    ```powershell
    curl.exe -s -H "Authorization: Bearer $token" http://localhost:5000/api/mes/lots/1/trace
+   curl.exe -s -H "Authorization: Bearer $token" "http://localhost:5000/api/mes/lots/1/trace?format=csv" -o trace-LOT-1.csv
    curl.exe -s -H "Authorization: Bearer $token" http://localhost:5000/api/mes/lots/1/recipe-params
    curl.exe -s -H "Authorization: Bearer $token" http://localhost:5000/api/mes/wip
+   curl.exe -s -H "Authorization: Bearer $token" "http://localhost:5000/api/mes/yield?productCode=CIS-5MP"
    ```
+   **追溯摘要**新增良率字段：`reportedQty`、`reportedGoodQty`、`scrapQty`、`yieldPercent`；`?format=csv` 以附件返回 `trace-<lotNo>.csv`（含 `RECORD` 时间线与 `RECIPE_PARAM` 参数行，带 UTF-8 BOM 可直接被 Excel 打开）。
 3. **WIP 巡检判据**（每班）：
    - 无 `isStuck=true` 批次（停留超过 `WIP_STUCK_HOURS`），若有则排查卡滞原因（设备/工艺/物料）；
    - 所有 `ON_HOLD` 批次有明确 `holdReason`，且已指定责任人跟进放行或报废；
@@ -141,13 +149,66 @@ flowchart TD
 
 ---
 
-## SOP-07 值班检查清单与交接
+## SOP-07 良率分析与角色权限（M6）
 
-- [ ] 登录与 WIP 看板加载正常，无接口报错
+### 7.1 良率分析查询
+
+```powershell
+curl.exe -s -H "Authorization: Bearer $token" "http://localhost:5000/api/mes/yield?productCode=CIS-5MP&from=2026-12-01&to=2026-12-31"
+```
+
+**预期响应字段**：
+
+| 字段 | 含义 |
+|---|---|
+| `summary.yieldPercent` | 总体良率 = Σ goodQty / Σ quantity × 100（仅 REPORT 记录） |
+| `summary.scrapQty` | Σ(quantity - goodQty) |
+| `summary.scrappedLots / scrappedWafers` | 状态为 SCRAPPED 的批次数与片数 |
+| `byStep[]` | 各工序 `reportCount / inputQty / goodQty / scrapQty / yieldPercent` |
+| `topLossStep` | 投入 > 0 的工序中良率最低者（无回报时为 `null`） |
+| `byProduct[]` | 各产品批次/完工/报废/停线数与良率 |
+
+**判据**：`from/to` 非法日期返回 400；`yieldPercent` 为 `null` 表示该维度暂无报工数据；`topLossStep` 与 `byStep` 中最低良率工序一致。
+
+### 7.2 角色权限（RBAC）
+
+| 角色 | 获取方式 | 可执行操作 |
+|---|---|---|
+| ADMIN | seed 的 `test@example.com` | 全部（含停线/放行/报废） |
+| ENGINEER | seed 的 `engineer@example.com` 或管理员改库提升 | 查询、建批、报工、停线、放行、报废 |
+| OPERATOR | 新注册用户默认角色 | 查询、建批、报工（停线/放行/报废 403） |
+
+**处置步骤**：
+
+1. 用 `operator@example.com` 登录后进入 `MesBoard`：标题旁显示「当前角色：产线作业员」，批次行的「停线 / 放行 / 报废」按钮隐藏，仅保留「报工 / 追溯」。
+2. 直接调用越权接口验证：停线/放行/报废返回 403（见上图错误文案）。
+3. 需要提升某用户权限：
+   ```powershell
+   cd e:\project\fab-suite\devinsight\backend
+   npx prisma studio     # 在 User 表将 role 改为 ENGINEER / ADMIN，随后该用户需重新登录
+   ```
+   > 角色写入 JWT；修改角色后必须重新登录获取新令牌，否则旧令牌仍按旧角色校验。
+
+### 7.3 常见异常
+
+| 现象 | 原因 | 处置 |
+|---|---|---|
+| `403 权限不足：需要角色 ENGINEER / ADMIN` | 当前令牌角色为 OPERATOR | 使用工程师账号，或改库提升角色后重新登录 |
+| 前端未显示停线按钮但接口可调用 | localStorage 里缓存了旧的用户信息（无 role 字段） | 退出重新登录刷新 user.role |
+| `/api/mes/yield` 返回 400 `非法 from 日期` | 日期不是合法 ISO 字符串 | 使用 `2026-12-01` 或完整 ISO 时间 |
+| 追溯 CSV 中文乱码 | 下载器未按 UTF-8 解析 | CSV 已带 BOM，使用 Excel 直接打开或显式指定 UTF-8 |
+
+---
+
+## SOP-08 值班检查清单与交接
+
+- [ ] 登录与 WIP 看板加载正常，无接口报错；标题旁显示当前角色
 - [ ] 所有 `ACTIVE` 批次当前工序正确，无跳站报工异常
 - [ ] 所有 `ON_HOLD` 批次有停线原因与处置计划
 - [ ] 无卡滞批次，或卡滞批次已登记原因与升级
-- [ ] 完工批次可查追溯报表，Recipe 参数快照完整
+- [ ] 完工批次可查追溯报表，Recipe 参数快照完整（含 `yieldPercent`）
+- [ ] 本班良率分析已查看（`/api/mes/yield`），`topLossStep` 已与工艺确认
+- [ ] 停线/放行/报废操作均由 ENGINEER/ADMIN 角色执行
 - [ ] 本班新建/报工/停线/放行/报废操作均有记录可追溯
 
 ### 交接记录模板

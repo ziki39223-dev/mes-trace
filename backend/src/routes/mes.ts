@@ -1,7 +1,7 @@
 import express from 'express';
 import { Prisma, LotStatus } from '@prisma/client';
 import { prisma } from '../lib/prisma';
-import { authenticateToken } from '../middleware/auth';
+import { authenticateToken, requireRole } from '../middleware/auth';
 import {
   createLotSchema,
   reportSchema,
@@ -24,6 +24,11 @@ const LOT_STATUSES: LotStatus[] = ['ACTIVE', 'ON_HOLD', 'COMPLETED', 'SCRAPPED']
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+function csvCell(value: unknown): string {
+  const text = value === null || value === undefined ? '' : String(value);
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 async function loadOwnedLot(req: express.Request, res: express.Response) {
@@ -264,8 +269,8 @@ router.post('/lots/:id/report', async (req, res) => {
   }
 });
 
-// ── 异常停线 / 放行 / 报废 ──────────────────────────────────
-router.post('/lots/:id/hold', async (req, res) => {
+// ── 异常停线 / 放行 / 报废（需 ENGINEER / ADMIN 角色）────────
+router.post('/lots/:id/hold', requireRole('ENGINEER', 'ADMIN'), async (req, res) => {
   try {
     const validation = holdSchema.safeParse(req.body);
     if (!validation.success) {
@@ -308,7 +313,7 @@ router.post('/lots/:id/hold', async (req, res) => {
   }
 });
 
-router.post('/lots/:id/release', async (req, res) => {
+router.post('/lots/:id/release', requireRole('ENGINEER', 'ADMIN'), async (req, res) => {
   try {
     const validation = releaseSchema.safeParse(req.body ?? {});
     if (!validation.success) {
@@ -348,7 +353,7 @@ router.post('/lots/:id/release', async (req, res) => {
   }
 });
 
-router.post('/lots/:id/scrap', async (req, res) => {
+router.post('/lots/:id/scrap', requireRole('ENGINEER', 'ADMIN'), async (req, res) => {
   try {
     const validation = scrapSchema.safeParse(req.body);
     if (!validation.success) {
@@ -435,6 +440,13 @@ router.get('/lots/:id/trace', async (req, res) => {
 
     const currentStep = stepOf(steps, lot.currentStage);
     const completedAt = lot.status === 'COMPLETED' ? lot.updatedAt : null;
+
+    // 追溯摘要补全：按 REPORT 记录计算投入/良品/报废与良率
+    const reportRecords = records.filter((r) => r.action === 'REPORT');
+    const reportedQty = reportRecords.reduce((sum, r) => sum + r.quantity, 0);
+    const reportedGoodQty = reportRecords.reduce((sum, r) => sum + r.goodQty, 0);
+    const yieldPercent = reportedQty > 0 ? round2((reportedGoodQty / reportedQty) * 100) : null;
+
     const summary = {
       lotNo: lot.lotNo,
       productCode: lot.productCode,
@@ -449,11 +461,80 @@ router.get('/lots/:id/trace', async (req, res) => {
       releasedBy: lot.releasedBy,
       recordCount: records.length,
       recipeParamCount: recipeParams.length,
+      reportedQty,
+      reportedGoodQty,
+      scrapQty: reportedQty - reportedGoodQty,
+      yieldPercent,
       cycleTimeHours: hoursBetween(lot.createdAt, completedAt || now),
       createdAt: lot.createdAt,
       updatedAt: lot.updatedAt,
       completedAt,
     };
+
+    // 追溯报表导出：默认 JSON，format=csv 时输出 CSV（时间线 + Recipe 参数）
+    if ((req.query.format as string | undefined)?.toLowerCase() === 'csv') {
+      const header = [
+        'section',
+        'time',
+        'stepCode',
+        'stepName',
+        'action',
+        'operator',
+        'equipmentCode',
+        'quantity',
+        'goodQty',
+        'recipeId',
+        'paramName',
+        'paramValue',
+        'comment',
+      ];
+      const lines = [header.join(',')];
+      for (const r of records) {
+        lines.push(
+          [
+            'RECORD',
+            r.createdAt.toISOString(),
+            r.stepCode,
+            r.stepName,
+            r.action,
+            r.operator,
+            r.equipmentCode,
+            r.quantity,
+            r.goodQty,
+            '',
+            '',
+            '',
+            r.comment,
+          ]
+            .map(csvCell)
+            .join(',')
+        );
+      }
+      for (const p of recipeParams) {
+        lines.push(
+          [
+            'RECIPE_PARAM',
+            p.createdAt.toISOString(),
+            p.stepCode,
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            p.recipeId,
+            p.paramName,
+            p.paramValue,
+            '',
+          ]
+            .map(csvCell)
+            .join(',')
+        );
+      }
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="trace-${lot.lotNo}.csv"`);
+      return res.send('\uFEFF' + lines.join('\r\n'));
+    }
 
     res.json({
       lot: lotInfo,
@@ -481,6 +562,167 @@ router.get('/lots/:id/recipe-params', async (req, res) => {
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Failed to fetch recipe params' });
+  }
+});
+
+// ── 良率分析（按工序 / 产品聚合） ──────────────────────────
+router.get('/yield', async (req, res) => {
+  try {
+    const userId = req.user!.userId;
+    const { productCode, from, to } = req.query as Record<string, string | undefined>;
+    const createdAt: Prisma.DateTimeFilter = {};
+    if (from) {
+      const d = new Date(from);
+      if (Number.isNaN(d.getTime())) {
+        return res.status(400).json({ error: `非法 from 日期：${from}` });
+      }
+      createdAt.gte = d;
+    }
+    if (to) {
+      const d = new Date(to);
+      if (Number.isNaN(d.getTime())) {
+        return res.status(400).json({ error: `非法 to 日期：${to}` });
+      }
+      createdAt.lte = d;
+    }
+    const where: Prisma.LotWhereInput = { userId };
+    if (productCode) where.productCode = productCode;
+    if (Object.keys(createdAt).length > 0) where.createdAt = createdAt;
+
+    const steps = await ensureProcessFlow(prisma);
+    const lots = await prisma.lot.findMany({
+      where,
+      include: { records: { where: { action: 'REPORT' }, orderBy: { createdAt: 'asc' } } },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    interface StepAgg {
+      stepCode: string;
+      stepName: string;
+      reportCount: number;
+      inputQty: number;
+      goodQty: number;
+    }
+    const stepMap = new Map<string, StepAgg>(
+      steps.map((s) => [s.code, { stepCode: s.code, stepName: s.name, reportCount: 0, inputQty: 0, goodQty: 0 }])
+    );
+    interface ProductAgg {
+      productCode: string;
+      productName: string;
+      lotCount: number;
+      completedLots: number;
+      scrappedLots: number;
+      onHoldLots: number;
+      inputQty: number;
+      goodQty: number;
+    }
+    const productMap = new Map<string, ProductAgg>();
+
+    let totalInput = 0;
+    let totalGood = 0;
+    let completedLots = 0;
+    let scrappedLots = 0;
+    let scrappedWafers = 0;
+
+    for (const lot of lots) {
+      if (lot.status === 'COMPLETED') completedLots += 1;
+      if (lot.status === 'SCRAPPED') {
+        scrappedLots += 1;
+        scrappedWafers += lot.waferCount;
+      }
+      const product = productMap.get(lot.productCode) || {
+        productCode: lot.productCode,
+        productName: lot.productName,
+        lotCount: 0,
+        completedLots: 0,
+        scrappedLots: 0,
+        onHoldLots: 0,
+        inputQty: 0,
+        goodQty: 0,
+      };
+      product.lotCount += 1;
+      if (lot.status === 'COMPLETED') product.completedLots += 1;
+      if (lot.status === 'SCRAPPED') product.scrappedLots += 1;
+      if (lot.status === 'ON_HOLD') product.onHoldLots += 1;
+
+      for (const r of lot.records) {
+        let agg = stepMap.get(r.stepCode);
+        if (!agg) {
+          agg = {
+            stepCode: r.stepCode,
+            stepName: r.stepName,
+            reportCount: 0,
+            inputQty: 0,
+            goodQty: 0,
+          };
+          stepMap.set(r.stepCode, agg);
+        }
+        agg.reportCount += 1;
+        agg.inputQty += r.quantity;
+        agg.goodQty += r.goodQty;
+        product.inputQty += r.quantity;
+        product.goodQty += r.goodQty;
+        totalInput += r.quantity;
+        totalGood += r.goodQty;
+      }
+      productMap.set(lot.productCode, product);
+    }
+
+    const byStep = Array.from(stepMap.values()).map((s) => ({
+      stepCode: s.stepCode,
+      stepName: s.stepName,
+      reportCount: s.reportCount,
+      inputQty: s.inputQty,
+      goodQty: s.goodQty,
+      scrapQty: s.inputQty - s.goodQty,
+      yieldPercent: s.inputQty > 0 ? round2((s.goodQty / s.inputQty) * 100) : null,
+    }));
+
+    const ranked = byStep.filter((s) => s.inputQty > 0 && s.yieldPercent !== null);
+    const topLossStep =
+      ranked.length > 0
+        ? [...ranked].sort((a, b) => (a.yieldPercent as number) - (b.yieldPercent as number))[0]
+        : null;
+
+    const byProduct = Array.from(productMap.values())
+      .map((p) => ({
+        ...p,
+        scrapQty: p.inputQty - p.goodQty,
+        yieldPercent: p.inputQty > 0 ? round2((p.goodQty / p.inputQty) * 100) : null,
+      }))
+      .sort((a, b) => b.lotCount - a.lotCount);
+
+    res.json({
+      generatedAt: new Date().toISOString(),
+      filters: {
+        productCode: productCode || null,
+        from: from || null,
+        to: to || null,
+      },
+      summary: {
+        lotCount: lots.length,
+        completedLots,
+        scrappedLots,
+        scrappedWafers,
+        inputQty: totalInput,
+        goodQty: totalGood,
+        scrapQty: totalInput - totalGood,
+        yieldPercent: totalInput > 0 ? round2((totalGood / totalInput) * 100) : null,
+      },
+      topLossStep: topLossStep
+        ? {
+            stepCode: topLossStep.stepCode,
+            stepName: topLossStep.stepName,
+            yieldPercent: topLossStep.yieldPercent,
+            scrapQty: topLossStep.scrapQty,
+          }
+        : null,
+      byStep,
+      byProduct,
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Failed to build yield analytics' });
   }
 });
 

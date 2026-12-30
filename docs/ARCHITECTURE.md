@@ -13,9 +13,11 @@
 | Recipe 参数记录 | `RecipeParam` | 每批次每工序的 `recipeId + paramName/paramValue` 快照 |
 | 异常停线/放行/报废 | `hold` / `release` / `scrap` | 记录 `LotRecord` 事件时间线 |
 | WIP 看板 / Cycle Time | `GET /api/mes/wip` | 按工序聚合在制批次/片数、停线数、卡滞批次（超 `WIP_STUCK_HOURS` 默认 24h）、完工平均 Cycle Time |
-| 全链路追溯报表 | `GET /api/mes/lots/:id/trace` | 批次摘要 + 五道工序状态 + 报工/Recipe 参数 + 全量事件时间线 |
-| 前端看板 | `frontend/src/pages/MesBoard.tsx` | 登录后 Header「MES 追溯」进入：WIP 看板、新建批次、批次操作、追溯报表 |
-| 认证与隔离 | `middleware/auth.ts` | JWT Bearer；所有 MES 数据按 `req.user.userId` 隔离，越权 403 |
+| 全链路追溯报表 | `GET /api/mes/lots/:id/trace` | 批次摘要（含 `yieldPercent/reportedQty/reportedGoodQty/scrapQty`）+ 五道工序状态 + 报工/Recipe 参数 + 全量事件时间线；`?format=csv` 导出 CSV |
+| 良率分析（M6） | `GET /api/mes/yield` | 按工序/产品聚合良率、报废数、Top 损失工序，支持 `productCode/from/to` 过滤 |
+| 角色权限 RBAC（M6） | `User.role`、`middleware/auth.ts::requireRole` | ADMIN / ENGINEER / OPERATOR；停线/放行/报废限 ENGINEER/ADMIN，越权 403 |
+| 前端看板 | `frontend/src/pages/MesBoard.tsx` | 登录后 Header「MES 追溯」进入：WIP 看板、新建批次、批次操作、追溯报表（含良率展示、按角色隐藏操作按钮、角色标识） |
+| 认证与隔离 | `middleware/auth.ts` | JWT Bearer（payload 含 `role`）；所有 MES 数据按 `req.user.userId` 隔离，越权 403 |
 
 原有任务/标签/注册登录能力保留，路由拆分：`src/app.ts`（可测试 Express 应用）与 `src/server.ts`（仅 listen）。
 
@@ -32,7 +34,7 @@ flowchart LR
 
     subgraph BE["Express 5 后端 :5000"]
         APP["src/app.ts<br/>CORS + JSON + 路由挂载"]
-        AUTH["middleware/auth.ts<br/>JWT 校验 → req.user"]
+        AUTH["middleware/auth.ts<br/>JWT 校验 → req.user{userId,email,role}<br/>requireRole('ENGINEER','ADMIN')"]
         R_AUTH["routes/auth.ts"]
         R_TASK["routes/tasks.ts"]
         R_TAG["routes/tags.ts"]
@@ -72,7 +74,8 @@ flowchart LR
 | `src/routes/mes.ts` | MES 全部 REST 接口、鉴权隔离、事务、状态校验 |
 | `src/schemas/mes.ts` | zod 入参校验（创建批次、报工、停线、放行、报废） |
 | `src/services/mesService.ts` | `DEFAULT_PROCESS_FLOW`、`ensureProcessFlow`、`nextStepOf`、`stepOf`、`hoursBetween`、`wipStuckHours` |
-| `src/seed.ts` | 原任务种子 + `seedMesData`（工序主数据与 2 个示例批次，幂等） |
+| `src/seed.ts` | 原任务种子 + `seedMesData`（工序主数据与 2 个示例批次，幂等）+ RBAC 演示账号（ADMIN / ENGINEER / OPERATOR） |
+| `src/middleware/auth.ts` | `authenticateToken`（JWT → `req.user`，缺省角色 OPERATOR）、`requireRole(...roles)` 角色校验（403） |
 
 ## 3. 数据模型（ER）
 
@@ -89,6 +92,7 @@ erDiagram
         string email UK
         string password
         string name
+        string role "ADMIN/ENGINEER/OPERATOR，默认 OPERATOR"
         datetime createdAt
     }
     PROCESS_STEP {
@@ -163,6 +167,11 @@ stateDiagram-v2
     COMPLETED --> [*]
     SCRAPPED --> [*]
     note right of ON_HOLD: 停线期间报工返回 409
+    note right of ACTIVE
+        hold / release / scrap 需要
+        ENGINEER 或 ADMIN 角色，
+        OPERATOR 调用返回 403
+    end note
 ```
 
 ## 5. 报工时序（事务与校验）
@@ -206,15 +215,32 @@ flowchart TD
     H --> I["返回 byStage 各工序 lot 明细 + summary"]
 ```
 
+### 6.1 良率分析聚合（`GET /api/mes/yield`）
+
+```mermaid
+flowchart TD
+    A["GET /api/mes/yield<br/>?productCode=&from=&to="] --> B{"from/to 日期合法?"}
+    B -- 否 --> B1["400 非法日期"]
+    B -- 是 --> C["按 userId + 可选 productCode/createdAt 查询 Lot<br/>include 仅 action=REPORT 的记录"]
+    C --> D["工序维度聚合：reportCount / inputQty / goodQty<br/>yieldPercent = good/input*100"]
+    C --> E["产品维度聚合：lotCount / completedLots / scrappedLots / onHoldLots / yieldPercent"]
+    D --> F["summary：lotCount / completedLots / scrappedLots / scrappedWafers<br/>inputQty / goodQty / scrapQty / yieldPercent"]
+    D --> G["topLossStep：投入 > 0 中 yieldPercent 最低的工序"]
+    F --> H["返回 summary + topLossStep + byStep + byProduct"]
+    E --> H
+    G --> H
+```
+
 ## 7. 追溯报表结构（`GET /api/mes/lots/:id/trace`）
 
 ```mermaid
 flowchart LR
     T["trace 响应"] --> L["lot：批次基础信息"]
-    T --> S["summary：状态 / 当前工序 / 停线次数 / 记录数 / Recipe 参数数 / Cycle Time / 完成时间"]
+    T --> S["summary：状态 / 当前工序 / 停线次数 / 记录数 / Recipe 参数数<br/>reportedQty / reportedGoodQty / scrapQty / yieldPercent / Cycle Time / 完成时间"]
     T --> ST["steps：5 道工序视图 DONE/CURRENT/PENDING + latestReport + recipeParams"]
     T --> R["records：CREATE/REPORT/HOLD/RELEASE/SCRAP 时间线"]
     T --> P["recipeParams：全量 Recipe 参数快照"]
+    T --> CSV["?format=csv：text/csv 附件<br/>RECORD 行 + RECIPE_PARAM 行（UTF-8 BOM，filename=trace-<lotNo>.csv）"]
 ```
 
 ## 8. API 与错误约定
@@ -226,17 +252,26 @@ flowchart LR
 | POST | `/api/mes/lots` | 新建批次（首工序 LITH，写 CREATE 记录） |
 | GET | `/api/mes/lots/:id` | 批次详情（含 `currentStep`、记录、Recipe 参数） |
 | POST | `/api/mes/lots/:id/report` | 报工并推进工序（末道完工） |
-| POST | `/api/mes/lots/:id/hold` | 停线（仅 ACTIVE） |
-| POST | `/api/mes/lots/:id/release` | 放行（仅 ON_HOLD） |
-| POST | `/api/mes/lots/:id/scrap` | 报废（ACTIVE / ON_HOLD，COMPLETED/SCRAPPED 拒绝） |
-| GET | `/api/mes/lots/:id/trace` | 全链路追溯报表 |
+| POST | `/api/mes/lots/:id/hold` | 停线（仅 ACTIVE；需 ENGINEER/ADMIN） |
+| POST | `/api/mes/lots/:id/release` | 放行（仅 ON_HOLD；需 ENGINEER/ADMIN） |
+| POST | `/api/mes/lots/:id/scrap` | 报废（ACTIVE / ON_HOLD，COMPLETED/SCRAPPED 拒绝；需 ENGINEER/ADMIN） |
+| GET | `/api/mes/lots/:id/trace` | 全链路追溯报表（`?format=csv` 导出 CSV） |
 | GET | `/api/mes/lots/:id/recipe-params` | 该批次 Recipe 参数列表 |
+| GET | `/api/mes/yield?productCode=&from=&to=` | 良率分析：summary / topLossStep / byStep / byProduct；非法日期 400 |
 | GET | `/api/mes/wip` | WIP 看板与 Cycle Time |
+
+角色权限矩阵：
+
+| 操作 | OPERATOR | ENGINEER | ADMIN |
+|---|---|---|---|
+| 查询（steps/lots/wip/trace/yield/recipe-params） | ✅ | ✅ | ✅ |
+| 新建批次 / 报工 | ✅ | ✅ | ✅ |
+| 停线 / 放行 / 报废 | ❌ 403 | ✅ | ✅ |
 
 | 状态码 | 典型场景 |
 |---|---|
 | 400 | 入参校验失败（空 lotNo、数量非法、`quantity > waferCount` 等） |
-| 401 / 403 | 未带/无效 JWT；访问他人批次（`403 Access denied`） |
+| 401 / 403 | 未带/无效 JWT；访问他人批次（`403 Access denied`）；角色不足（`403 权限不足：需要角色 ENGINEER / ADMIN，当前角色 OPERATOR`） |
 | 404 | 批次不存在 / 非法 id |
 | 409 | Lot 编号重复；停线中报工；已完工/已报废报工；报工工序与当前工序不一致（禁止跳站）；重复停线/非停线放行；已完成/已报废再报废 |
 | 500 | 数据库异常等未预期错误（日志输出） |
@@ -246,11 +281,12 @@ flowchart LR
 | 测试 | 覆盖 |
 |---|---|
 | `src/tests/auth.test.ts`、`tasks.test.ts` | 原有认证与任务测试（保留） |
-| `src/tests/mes.test.ts` | 使用临时 SQLite：`prisma db push` → 注册用户 → 工序初始化 → Lot 创建/重复/校验/分页 → 全流程报工+Recipe 参数+禁止跳站+完工拒绝 → 数量校验 → 停线/放行/报废 → WIP/卡滞 → 跨用户 403 |
+| `src/tests/mes.test.ts` | 使用临时 SQLite：`prisma db push`（`vitest.config.ts` 设置 `hookTimeout=60000` 避免初始化超时）→ 注册用户（默认 OPERATOR）→ 提升 ENGINEER 重登 → 工序初始化 → Lot 创建/重复/校验/分页 → 全流程报工+Recipe 参数+禁止跳站+完工拒绝+追溯良率与 CSV 导出 → 数量校验 → RBAC（OPERATOR 建批/报工成功、停线/放行/报废 403；ENGINEER 通过）→ 良率分析（按工序/产品、topLossStep、非法日期 400）→ 停线/放行/报废 → WIP/卡滞 → 跨用户 403 |
 
 运行验证：
-- 后端：`cd backend && npx vitest run` → 15 passed
+- 后端：`cd backend && npx vitest run` → 17 passed（auth 2 + tasks 3 + mes 12）
 - 前端：`cd frontend && npm run build` → `tsc -b && vite build` 通过
+- 迁移：`prisma/migrations/20261230000000_add_user_role/migration.sql`（User.role 默认 `OPERATOR`）
 
 ## 10. 相关文档
 

@@ -17,8 +17,16 @@ const STATUS_COLORS: Record<string, string> = {
   SCRAPPED: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
 };
 
+const ROLE_LABELS: Record<string, string> = {
+  ADMIN: '管理员',
+  ENGINEER: '工艺工程师',
+  OPERATOR: '产线作业员',
+};
+
 const MesBoard: React.FC<MesBoardProps> = ({ onBack }) => {
-  const { logout } = useAuth();
+  const { logout, user } = useAuth();
+  const role = user?.role || 'OPERATOR';
+  const canManage = role === 'ENGINEER' || role === 'ADMIN';
   const [wip, setWip] = useState<MesWip | null>(null);
   const [lots, setLots] = useState<MesLot[]>([]);
   const [trace, setTrace] = useState<MesTrace | null>(null);
@@ -156,6 +164,9 @@ const MesBoard: React.FC<MesBoardProps> = ({ onBack }) => {
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-lg font-semibold text-gray-800 dark:text-white flex items-center gap-2">
               <Factory className="h-5 w-5 text-indigo-600" /> WIP 看板（Lot 流转 / Cycle Time）
+              <span className="text-xs font-normal px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
+                当前角色：{ROLE_LABELS[role] || role}
+              </span>
             </h2>
             <button
               onClick={load}
@@ -300,17 +311,24 @@ const MesBoard: React.FC<MesBoardProps> = ({ onBack }) => {
                         {lot.status === 'ACTIVE' && (
                           <>
                             <ActionBtn onClick={() => handleReport(lot)}>报工</ActionBtn>
-                            <ActionBtn onClick={() => handleHold(lot)} icon={<PauseCircle className="h-3.5 w-3.5" />}>停线</ActionBtn>
-                            <ActionBtn onClick={() => handleScrap(lot)} icon={<XCircle className="h-3.5 w-3.5" />}>报废</ActionBtn>
+                            {canManage && (
+                              <>
+                                <ActionBtn onClick={() => handleHold(lot)} icon={<PauseCircle className="h-3.5 w-3.5" />}>停线</ActionBtn>
+                                <ActionBtn onClick={() => handleScrap(lot)} icon={<XCircle className="h-3.5 w-3.5" />}>报废</ActionBtn>
+                              </>
+                            )}
                           </>
                         )}
-                        {lot.status === 'ON_HOLD' && (
+                        {lot.status === 'ON_HOLD' && canManage && (
                           <>
                             <ActionBtn onClick={() => handleRelease(lot)} icon={<PlayCircle className="h-3.5 w-3.5" />}>放行</ActionBtn>
                             <ActionBtn onClick={() => handleScrap(lot)} icon={<XCircle className="h-3.5 w-3.5" />}>报废</ActionBtn>
                           </>
                         )}
                         <ActionBtn onClick={() => handleTrace(lot)}>追溯</ActionBtn>
+                        {!canManage && (lot.status === 'ACTIVE' || lot.status === 'ON_HOLD') && (
+                          <span className="text-xs text-gray-400">停线/放行/报废需工程师角色</span>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -353,8 +371,13 @@ const MesBoard: React.FC<MesBoardProps> = ({ onBack }) => {
                 <div className="text-gray-800 dark:text-gray-200">{trace.summary.holdCount} 次 / {trace.summary.recipeParamCount} 条</div>
               </div>
               <div className="bg-gray-50 dark:bg-gray-900/50 rounded p-3">
-                <div className="text-gray-500 text-xs">Cycle Time</div>
-                <div className="text-gray-800 dark:text-gray-200">{trace.summary.cycleTimeHours} 小时</div>
+                <div className="text-gray-500 text-xs">良率 / Cycle Time</div>
+                <div className="text-gray-800 dark:text-gray-200">
+                  {trace.summary.yieldPercent !== null && trace.summary.yieldPercent !== undefined
+                    ? `${trace.summary.yieldPercent}%`
+                    : '-'}{' '}
+                  · {trace.summary.cycleTimeHours} 小时
+                </div>
               </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-5 gap-2 mb-4">
